@@ -1,8 +1,7 @@
 import os
 import time
-import socket
 import pytest
-from subprocess import Popen, PIPE, TimeoutExpired  # nosec B404
+from subprocess import Popen, PIPE, STDOUT, TimeoutExpired  # nosec B404
 from pathlib import Path
 from uuid import uuid4
 from shutil import which
@@ -10,15 +9,23 @@ from shutil import which
 from ru.hse.client.Client import Client
 
 
-def _wait_port(host: str, port: int, timeout_s: float = 10.0) -> None:
-    deadline = time.time() + timeout_s
-    while time.time() < deadline:
-        try:
-            with socket.create_connection((host, port), timeout=0.3):
-                return
-        except OSError:
-            time.sleep(0.1)
-    raise RuntimeError(f"Server did not start on {host}:{port} within {timeout_s}s")
+def _wait_for_server(process: Popen, log_path: Path, timeout_s: float) -> None:
+    ready_message = "Server is running on http://localhost:7000"
+    deadline = time.monotonic() + timeout_s
+    while True:
+        output = log_path.read_text(encoding="utf-8", errors="replace")
+        status = process.poll()
+        if status is not None:
+            raise RuntimeError(
+                f"Java server exited with code {status} during startup\n{output}"
+            )
+        if ready_message in output.splitlines():
+            return
+        if time.monotonic() >= deadline:
+            raise TimeoutError(
+                f"Java server was not ready within {timeout_s}s\n{output}"
+            )
+        time.sleep(0.05)
 
 
 class TestServerClientSystem:
@@ -36,21 +43,26 @@ class TestServerClientSystem:
         java = which("java")
         if java is None:
             pytest.fail("System tests require Java on PATH")
-        with Popen(  # nosec B603
-            [java, "-jar", str(jar_path)],
-            cwd=tmp_path_factory.mktemp("server"),
-            stdin=PIPE,
-            text=True,
-        ) as process:
-            try:
-                _wait_port("127.0.0.1", 7000, timeout_s=12)
-                yield "local-server"
-            finally:
+        server_workdir = tmp_path_factory.mktemp("server")
+        log_path = server_workdir / "server.log"
+        with log_path.open("wb") as log:
+            with Popen(  # nosec B603
+                [java, "-jar", str(jar_path)],
+                cwd=server_workdir,
+                stdout=log,
+                stderr=STDOUT,
+                stdin=PIPE,
+                text=True,
+            ) as process:
                 try:
-                    process.communicate("stop\n", timeout=5)
-                except TimeoutExpired:
-                    process.kill()
-                    process.wait()
+                    _wait_for_server(process, log_path, timeout_s=12)
+                    yield "local-server"
+                finally:
+                    try:
+                        process.communicate("stop\n", timeout=5)
+                    except TimeoutExpired:
+                        process.kill()
+                        process.wait()
 
     def setup_method(self):
         self.client = Client(os.getenv("SERVER_URL", "http://localhost:7000"), None)
