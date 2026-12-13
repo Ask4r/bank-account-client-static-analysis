@@ -1,0 +1,36 @@
+name: Static analysis
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - run: python -m pip install -r requirements.txt -r requirements-analysis.txt
+      - run: bash scripts/check.sh
+      - name: Publish check output
+        if: always() && hashFiles('reports/results.md') != ''
+        run: cat reports/results.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always() && hashFiles('reports/results.md') != ''
+        with:
+          name: static-analysis-report
+          path: reports/results.md
+          if-no-files-found: error
+      - name: Package submission
+        run: |
+          printf '%s/%s\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" > GitHubURL.txt
+          bash scripts/package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: task6-submission
+          path: task6-submission.zip
+          if-no-files-found: error
